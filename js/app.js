@@ -1,5 +1,7 @@
 import * as config from './config.js';
 import {
+  APP_BUILD_TIME,
+  APP_VERSION,
   MODES,
   getActiveMode,
   getProviderConfigs,
@@ -37,6 +39,7 @@ const state = {
   clearConfirmTimer: null,
   clearArmed: false,
   lastBannerBillId: null,
+  fetchedModelsByProvider: new Map(),
 };
 
 const el = {};
@@ -110,6 +113,7 @@ function cacheElements() {
     'test-keys-summary',
     'btn-run-test-suite',
     'btn-clear-session',
+    'settings-build-version',
     'toast',
   ];
   for (const id of ids) {
@@ -518,6 +522,37 @@ function getProviderPillMeta(provider) {
   return { cls: '', text: 'No key' };
 }
 
+function setProviderDiag(providerId, text, tone = 'info') {
+  const card = el['provider-vault-list'].querySelector(
+    `.provider-card[data-provider-id="${providerId}"]`
+  );
+  if (!card) return;
+  const diagEl = card.querySelector('[data-role="diag-msg"]');
+  if (!diagEl) return;
+  if (!text) {
+    diagEl.hidden = true;
+    diagEl.textContent = '';
+    diagEl.className = 'provider-diag';
+    return;
+  }
+  diagEl.textContent = text;
+  diagEl.className = `provider-diag is-${tone}`;
+  diagEl.hidden = false;
+}
+
+function getProviderModelOptions(provider) {
+  const fetched = state.fetchedModelsByProvider.get(provider.id) || [];
+  const defaults = Array.isArray(provider.modelOptions) ? provider.modelOptions : [];
+  const current = provider.model ? [provider.model] : [];
+  return Array.from(new Set([...current, ...fetched, ...defaults].filter(Boolean)));
+}
+
+function renderProviderDatalist(providerId, options) {
+  const listEl = document.getElementById(`models-list-${providerId}`);
+  if (!listEl) return;
+  listEl.innerHTML = options.map((m) => `<option value="${escapeHtml(m)}"></option>`).join('');
+}
+
 function renderProviderVault() {
   const container = el['provider-vault-list'];
   const providers = getProviderConfigs();
@@ -526,20 +561,14 @@ function renderProviderVault() {
     .map((p, idx) => {
       const pill = getProviderPillMeta(p);
       const isOpen = idx === 0;
-      const modelControl =
-        p.id === 'gemini'
-          ? `
-            <select data-field="model">
-              ${p.modelOptions
-                .map(
-                  (opt) =>
-                    `<option value="${escapeHtml(opt)}"${opt === p.model ? ' selected' : ''}>${escapeHtml(opt)}</option>`
-                )
-                .join('')}
-            </select>`
-          : p.id === 'mistral'
-          ? `<input data-field="model" type="text" list="mistral-model-list" value="${escapeHtml(p.model)}" placeholder="pixtral-12b-2409" autocomplete="off" spellcheck="false" />`
-          : `<input data-field="model" type="text" value="${escapeHtml(p.model)}" placeholder="${p.id === 'custom' ? 'e.g., llama3.2-vision' : escapeHtml(p.model)}" autocomplete="off" spellcheck="false" />`;
+      const listId = `models-list-${escapeHtml(p.id)}`;
+      const modelOptions = getProviderModelOptions(p);
+      const placeholder =
+        p.id === 'custom'
+          ? 'e.g., llama3.2-vision'
+          : p.modelOptions && p.modelOptions[0]
+          ? p.modelOptions[0]
+          : p.model || 'Model ID';
 
       const endpointField =
         p.id === 'custom'
@@ -564,12 +593,27 @@ function renderProviderVault() {
               <span class="switch-track"></span>
             </label>
           </summary>
+          <div class="provider-diag" data-role="diag-msg" hidden></div>
           <div class="provider-body">
             <p class="provider-help">${escapeHtml(p.help || '')}</p>
             ${endpointField}
             <label class="field">
               <span>Model</span>
-              ${modelControl}
+              <div class="input-with-action">
+                <input
+                  data-field="model"
+                  type="text"
+                  list="${listId}"
+                  value="${escapeHtml(p.model)}"
+                  placeholder="${escapeHtml(placeholder)}"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <button type="button" class="btn-inline" data-role="fetch-models">Fetch Models</button>
+              </div>
+              <datalist id="${listId}">
+                ${modelOptions.map((opt) => `<option value="${escapeHtml(opt)}"></option>`).join('')}
+              </datalist>
             </label>
             <label class="field">
               <span>API Key${p.id === 'custom' ? ' (optional)' : ''}</span>
@@ -591,22 +635,26 @@ function renderProviderVault() {
     .join('');
 }
 
+function readSingleProviderDraft(card) {
+  const id = card.dataset.providerId;
+  const def = config.PROVIDER_DEFAULTS.find((d) => d.id === id) || {};
+  const enabledEl = card.querySelector('[data-field="enabled"]');
+  const modelEl = card.querySelector('[data-field="model"]');
+  const keyEl = card.querySelector('[data-field="apiKey"]');
+  const endpointEl = card.querySelector('[data-field="endpoint"]');
+  return {
+    id,
+    adapter: def.adapter || 'openai',
+    enabled: Boolean(enabledEl && enabledEl.checked),
+    model: modelEl ? modelEl.value.trim() : '',
+    apiKey: keyEl ? keyEl.value.trim() : '',
+    endpoint: endpointEl ? endpointEl.value.trim() : def.endpoint || '',
+  };
+}
+
 function readProviderVaultFromDOM() {
   const cards = el['provider-vault-list'].querySelectorAll('.provider-card');
-  return Array.from(cards).map((card) => {
-    const id = card.dataset.providerId;
-    const enabledEl = card.querySelector('[data-field="enabled"]');
-    const modelEl = card.querySelector('[data-field="model"]');
-    const keyEl = card.querySelector('[data-field="apiKey"]');
-    const endpointEl = card.querySelector('[data-field="endpoint"]');
-    return {
-      id,
-      enabled: Boolean(enabledEl && enabledEl.checked),
-      model: modelEl ? modelEl.value.trim() : '',
-      apiKey: keyEl ? keyEl.value.trim() : '',
-      endpoint: endpointEl ? endpointEl.value.trim() : '',
-    };
-  });
+  return Array.from(cards).map(readSingleProviderDraft);
 }
 
 function openSettings() {
@@ -619,6 +667,9 @@ function openSettings() {
   resetClearArm();
   updateConnectivityUI();
   el['settings-sn-display'].textContent = `#${state.lastScanSN}`;
+  if (el['settings-build-version']) {
+    el['settings-build-version'].textContent = `Build ${APP_VERSION} · ${APP_BUILD_TIME}`;
+  }
   el['settings-backdrop'].hidden = false;
   el['settings-modal'].hidden = false;
 }
@@ -822,11 +873,12 @@ function bindEvents() {
   el['settings-backdrop'].addEventListener('click', closeSettings);
 
   // Prevent clicking the enable/disable switch from collapsing/expanding the card
-  el['provider-vault-list'].addEventListener('click', (event) => {
+  el['provider-vault-list'].addEventListener('click', async (event) => {
     if (event.target.closest('.provider-switch')) {
       event.stopPropagation();
       return;
     }
+
     const toggleBtn = event.target.closest('button[data-role="toggle-key"]');
     if (toggleBtn) {
       const input = toggleBtn.parentElement.querySelector('input[data-field="apiKey"]');
@@ -834,6 +886,39 @@ function bindEvents() {
         const isHidden = input.type === 'password';
         input.type = isHidden ? 'text' : 'password';
         toggleBtn.textContent = isHidden ? 'Hide' : 'Show';
+      }
+      return;
+    }
+
+    const fetchBtn = event.target.closest('button[data-role="fetch-models"]');
+    if (fetchBtn) {
+      const card = fetchBtn.closest('.provider-card');
+      if (!card) return;
+      const draft = readSingleProviderDraft(card);
+      fetchBtn.disabled = true;
+      fetchBtn.textContent = '…';
+      setProviderDiag(draft.id, 'Fetching available models…', 'info');
+      try {
+        const res = await ocrRouter.fetchProviderModels(draft);
+        if (res.ok && res.models.length > 0) {
+          state.fetchedModelsByProvider.set(draft.id, res.models);
+          const merged = Array.from(new Set([...(draft.model ? [draft.model] : []), ...res.models]));
+          renderProviderDatalist(draft.id, merged);
+          const modelInput = card.querySelector('[data-field="model"]');
+          if (modelInput && !modelInput.value.trim()) {
+            modelInput.value = res.models[0];
+            const preview = card.querySelector('.provider-model-preview');
+            if (preview) preview.textContent = res.models[0];
+          }
+          setProviderDiag(draft.id, `${res.message} — type or pick from Model dropdown`, 'ok');
+        } else if (res.ok) {
+          setProviderDiag(draft.id, 'Connected, but provider returned 0 models.', 'info');
+        } else {
+          setProviderDiag(draft.id, res.message, 'err');
+        }
+      } finally {
+        fetchBtn.disabled = false;
+        fetchBtn.textContent = 'Fetch Models';
       }
     }
   });
@@ -901,6 +986,7 @@ function bindEvents() {
         pill.className = 'provider-pill is-ready';
         pill.textContent = '…';
       }
+      setProviderDiag(p.id, 'Testing key…', 'info');
     }
 
     try {
@@ -916,10 +1002,14 @@ function bindEvents() {
             pill.className = 'provider-pill is-ok';
             pill.textContent = `✓ ${r.latencyMs}ms`;
           }
-        } else if (pill) {
-          pill.className = 'provider-pill is-err';
-          pill.textContent = r.status ? `✕ ${r.status}` : '✕ Fail';
-          pill.title = r.message || 'Check key/endpoint';
+          setProviderDiag(r.id, r.message, 'ok');
+        } else {
+          if (pill) {
+            pill.className = 'provider-pill is-err';
+            pill.textContent = r.status ? `✕ ${r.status}` : '✕ Error';
+            pill.title = r.message || 'Check key/endpoint';
+          }
+          setProviderDiag(r.id, r.message || 'Request failed', 'err');
         }
       }
       summaryEl.textContent = `${okCount}/${results.length} providers verified OK`;
@@ -1078,7 +1168,15 @@ function bindEvents() {
 async function registerServiceWorker() {
   if (!('serviceWorker' in navigator)) return;
   try {
-    await navigator.serviceWorker.register('./sw.js', { scope: './' });
+    const reg = await navigator.serviceWorker.register('./sw.js', { scope: './' });
+    if (navigator.onLine) {
+      reg.update().catch(() => {});
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        reg.update().catch(() => {});
+      }
+    });
   } catch (err) {
     console.error('Service Worker registration failed:', err);
   }

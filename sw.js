@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nbs-static-v3';
+const CACHE_NAME = 'nbs-static-v4';
 
 const PRECACHE_ASSETS = [
   './',
@@ -23,41 +23,97 @@ const PRECACHE_ASSETS = [
   './js/app.js',
 ];
 
+const EXTERNAL_OCR_HOSTS = new Set([
+  'generativelanguage.googleapis.com',
+  'api.mistral.ai',
+  'models.inference.ai.azure.com',
+  'openrouter.ai',
+]);
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then(async (cache) => {
-      // Cache each asset individually with reload to ensure fresh precache
-      await Promise.all(
-        PRECACHE_ASSETS.map(async (url) => {
-          const response = await fetch(new Request(url, { cache: 'reload' }));
-          if (!response.ok) {
-            throw new Error(`Precache failed for ${url}: HTTP ${response.status}`);
-          }
-          await cache.put(url, response);
-        })
-      );
-    }).then(() => self.skipWaiting())
+    caches
+      .open(CACHE_NAME)
+      .then(async (cache) => {
+        await Promise.all(
+          PRECACHE_ASSETS.map(async (url) => {
+            const response = await fetch(new Request(url, { cache: 'reload' }));
+            if (!response.ok) {
+              throw new Error(`Precache failed for ${url}: HTTP ${response.status}`);
+            }
+            await cache.put(url, response);
+          })
+        );
+      })
+      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys()
+    caches
+      .keys()
       .then((keys) =>
         Promise.all(
-          keys
-            .filter((key) => key !== CACHE_NAME)
-            .map((key) => caches.delete(key))
+          keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))
         )
       )
       .then(() => self.clients.claim())
   );
 });
 
+function isAppShellOrCodeRequest(request, url) {
+  if (request.mode === 'navigate') return true;
+  const p = url.pathname;
+  return p.endsWith('/') || /\.(?:html|js|css)$/i.test(p);
+}
+
+async function networkFirst(request) {
+  const cache = await caches.open(CACHE_NAME);
+  try {
+    const networkResponse = await fetch(request, { cache: 'no-cache' });
+    if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
+      await cache.put(request, networkResponse.clone());
+    }
+    return networkResponse;
+  } catch {
+    const cached = await cache.match(request, { ignoreSearch: false });
+    if (cached) return cached;
+    if (request.mode === 'navigate') {
+      const shell = await cache.match('./index.html');
+      if (shell) return shell;
+    }
+    return new Response('Offline', {
+      status: 503,
+      statusText: 'Service Unavailable',
+      headers: { 'Content-Type': 'text/plain' },
+    });
+  }
+}
+
+async function cacheFirst(request) {
+  const cached = await caches.match(request, { ignoreSearch: false });
+  if (cached) return cached;
+
+  const cache = await caches.open(CACHE_NAME);
+  try {
+    const networkResponse = await fetch(request);
+    if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
+      await cache.put(request, networkResponse.clone());
+    }
+    return networkResponse;
+  } catch {
+    return new Response('Offline', {
+      status: 503,
+      statusText: 'Service Unavailable',
+      headers: { 'Content-Type': 'text/plain' },
+    });
+  }
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
 
-  // Network-only for non-GET requests
   if (request.method !== 'GET') {
     return;
   }
@@ -69,50 +125,17 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Strictly network-only for external OCR API providers (never cache responses or keys)
-  const ocrHosts = [
-    'generativelanguage.googleapis.com',
-    'api.mistral.ai',
-    'models.inference.ai.azure.com',
-    'openrouter.ai',
-  ];
-  if (ocrHosts.includes(url.hostname)) {
-    event.respondWith(fetch(request));
+  // Strictly network-only for external OCR API calls
+  if (EXTERNAL_OCR_HOSTS.has(url.hostname) || url.origin !== self.location.origin) {
     return;
   }
 
-  // Only handle same-origin GET requests with cache-first strategy
-  if (url.origin !== self.location.origin) {
+  // Network-first for HTML/JS/CSS so mobile devices pick up new GitHub Pages deploys automatically
+  if (isAppShellOrCodeRequest(request, url)) {
+    event.respondWith(networkFirst(request));
     return;
   }
 
-  event.respondWith(
-    caches.match(request, { ignoreSearch: false }).then((cachedResponse) => {
-      if (cachedResponse) {
-        return cachedResponse;
-      }
-
-      return fetch(request)
-        .then((networkResponse) => {
-          if (networkResponse && networkResponse.ok && networkResponse.type === 'basic') {
-            const responseClone = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => {
-              cache.put(request, responseClone).catch(() => {});
-            });
-          }
-          return networkResponse;
-        })
-        .catch(() => {
-          // Offline navigation fallback to cached app shell
-          if (request.mode === 'navigate') {
-            return caches.match('./index.html');
-          }
-          return new Response('Offline', {
-            status: 503,
-            statusText: 'Service Unavailable',
-            headers: { 'Content-Type': 'text/plain' },
-          });
-        });
-    })
-  );
+  // Cache-first for heavy static assets (SheetJS, icons, manifest)
+  event.respondWith(cacheFirst(request));
 });

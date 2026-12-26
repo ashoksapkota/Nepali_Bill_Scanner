@@ -1,3 +1,6 @@
+export const APP_VERSION = 'v1.4.0';
+export const APP_BUILD_TIME = '2026-12-26 09:45 NPT';
+
 export const STORAGE_KEYS = Object.freeze({
   API_KEY: 'nbs_gemini_api_key',
   MODEL: 'nbs_gemini_model',
@@ -16,6 +19,11 @@ export const MODELS = Object.freeze([
     label: 'gemini-3.8-flash',
     description: 'Accurate — Messy handwriting & faded carbon copies',
   },
+  {
+    id: 'gemini-helium',
+    label: 'gemini-helium',
+    description: 'Fallback — Gemini Helium model option',
+  },
 ]);
 
 export const DEFAULT_MODEL = MODELS[0].id;
@@ -28,11 +36,11 @@ export const PROVIDER_DEFAULTS = Object.freeze([
     adapter: 'gemini',
     endpoint: 'https://generativelanguage.googleapis.com/v1beta/models',
     model: 'gemini-3.5-flash-lite',
-    modelOptions: ['gemini-3.5-flash-lite', 'gemini-3.8-flash'],
+    modelOptions: ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-helium'],
     enabled: true,
     apiKey: '',
     placeholder: 'AIza...',
-    help: 'Default fastest OCR with structured JSON schema',
+    help: 'Default fastest OCR; tap Fetch Models to list all live Gemini models',
   },
   {
     id: 'mistral',
@@ -40,12 +48,12 @@ export const PROVIDER_DEFAULTS = Object.freeze([
     shortLabel: 'Mistral',
     adapter: 'openai',
     endpoint: 'https://api.mistral.ai/v1/chat/completions',
-    model: 'pixtral-12b-2409',
-    modelOptions: ['pixtral-12b-2409', 'mistral-small-latest'],
+    model: 'mistral-small-latest',
+    modelOptions: ['mistral-small-latest'],
     enabled: true,
     apiKey: '',
     placeholder: 'Mistral API key',
-    help: 'Strong vision OCR backup (Pixtral / Mistral Small)',
+    help: 'Strong vision OCR backup (Mistral Small / Pixtral via Fetch Models)',
   },
   {
     id: 'github',
@@ -54,6 +62,7 @@ export const PROVIDER_DEFAULTS = Object.freeze([
     adapter: 'openai',
     endpoint: 'https://models.inference.ai.azure.com/chat/completions',
     model: 'gpt-4o-mini',
+    modelOptions: ['gpt-4o-mini'],
     enabled: true,
     apiKey: '',
     placeholder: 'github_pat_...',
@@ -65,11 +74,12 @@ export const PROVIDER_DEFAULTS = Object.freeze([
     shortLabel: 'OpenRouter',
     adapter: 'openai',
     endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-    model: 'nvidia/nemotron-3.5-super-vl:free',
+    model: 'openrouter/free',
+    modelOptions: ['openrouter/free'],
     enabled: true,
     apiKey: '',
     placeholder: 'sk-or-v1-...',
-    help: 'Free community vision models (:free suffix)',
+    help: 'Auto-routes free community models (or pick any via Fetch Models)',
   },
   {
     id: 'custom',
@@ -78,6 +88,7 @@ export const PROVIDER_DEFAULTS = Object.freeze([
     adapter: 'openai',
     endpoint: '',
     model: '',
+    modelOptions: [],
     enabled: false,
     apiKey: '',
     placeholder: 'Optional API key (blank for local Ollama)',
@@ -231,11 +242,19 @@ export function getProviderConfigs() {
   return PROVIDER_DEFAULTS.map((def) => {
     const saved = savedById.get(def.id);
     if (saved) {
+      let modelVal =
+        typeof saved.model === 'string' && saved.model.trim() ? saved.model.trim() : def.model;
+      // Migrate deprecated defaults automatically
+      if (def.id === 'mistral' && modelVal === 'pixtral-12b-2409') {
+        modelVal = def.model;
+      } else if (def.id === 'openrouter' && modelVal === 'nvidia/nemotron-3.5-super-vl:free') {
+        modelVal = def.model;
+      }
       return {
         ...def,
         enabled: typeof saved.enabled === 'boolean' ? saved.enabled : def.enabled,
         apiKey: typeof saved.apiKey === 'string' ? saved.apiKey.trim() : def.apiKey,
-        model: typeof saved.model === 'string' && saved.model.trim() ? saved.model.trim() : def.model,
+        model: modelVal,
         endpoint:
           def.id === 'custom' && typeof saved.endpoint === 'string'
             ? saved.endpoint.trim()
