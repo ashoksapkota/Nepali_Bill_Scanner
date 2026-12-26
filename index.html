@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#0f172a" />
+    <meta name="background-color" content="#0f172a" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="BillScanner" />
+    <meta
+      name="description"
+      content="Ultra-lightweight offline-first PWA for high-speed audit scanning of Nepali VAT, PAN, Abbreviated VAT, Credit Note, and Estimate bills."
+    />
+
+    <title>Nepal Bill Scanner</title>
+
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="192x192" href="./icons/icon-192.png" />
+    <link rel="stylesheet" href="./css/styles.css" />
+
+    <!-- Offline-bundled SheetJS for 100% offline 6-tab Excel export -->
+    <script src="./vendor/xlsx.full.min.js" defer></script>
+    <script type="module" src="./js/app.js"></script>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <!-- 1. TOP BAR: Only [ PURCHASE | SALES ] toggle + Settings gear -->
+      <header class="top-bar" aria-label="Scanner Mode and Settings">
+        <div class="mode-toggle" role="group" aria-label="Register Mode">
+          <button
+            type="button"
+            id="btn-mode-purchase"
+            class="mode-btn is-active"
+            data-mode="PURCHASE"
+            aria-pressed="true"
+          >
+            PURCHASE
+          </button>
+          <button
+            type="button"
+            id="btn-mode-sales"
+            class="mode-btn"
+            data-mode="SALES"
+            aria-pressed="false"
+          >
+            SALES
+          </button>
+        </div>
+
+        <button
+          type="button"
+          id="btn-settings"
+          class="icon-btn settings-btn"
+          aria-label="Open Settings"
+          title="Settings"
+        >
+          <span id="conn-dot" class="conn-dot is-online" aria-hidden="true"></span>
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.26 1.3.73 1.77.47.47 1.11.73 1.77.73H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+          </svg>
+        </button>
+      </header>
+
+      <!-- 2. CENTER: Full-width Live Viewfinder -->
+      <main id="viewfinder" class="viewfinder" role="button" tabindex="0" aria-label="Live camera viewfinder — tap anywhere to scan bill">
+        <video
+          id="camera-video"
+          class="camera-video"
+          autoplay
+          playsinline
+          muted
+        ></video>
+
+        <!-- Camera fallback when permission denied / non-HTTPS / no camera -->
+        <div id="camera-fallback" class="camera-fallback" hidden>
+          <div class="fallback-card">
+            <svg viewBox="0 0 24 24" width="38" height="38" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+              <line x1="2" y1="2" x2="22" y2="22" />
+            </svg>
+            <p id="camera-fallback-msg" class="fallback-msg">Starting rear camera…</p>
+            <button type="button" id="btn-retry-camera" class="btn btn-secondary">
+              Retry Camera
+            </button>
+          </div>
+        </div>
+
+        <!-- Subtle bill-framing corner guide overlay -->
+        <div class="framing-guide" aria-hidden="true">
+          <div class="guide-box">
+            <span class="corner corner-tl"></span>
+            <span class="corner corner-tr"></span>
+            <span class="corner corner-bl"></span>
+            <span class="corner corner-br"></span>
+            <span class="guide-hint">Align bill inside frame</span>
+          </div>
+        </div>
+
+        <!-- Top floating HUD chips inside viewfinder -->
+        <div class="vf-hud-top">
+          <div class="vf-hud-left">
+            <div id="sn-chip" class="sn-chip" aria-live="polite" title="Write this serial number on the bill corner">
+              SN <strong id="sn-chip-val">0000</strong>
+            </div>
+            <span id="provider-badge" class="provider-badge" hidden aria-live="polite"></span>
+          </div>
+          <div class="vf-hud-right">
+            <span id="sync-badge" class="sync-badge" hidden>Syncing…</span>
+            <button
+              type="button"
+              id="btn-torch"
+              class="torch-btn"
+              hidden
+              aria-label="Toggle Flashlight"
+              aria-pressed="false"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <!-- Shutter flash feedback -->
+        <div id="shutter-flash" class="shutter-flash" aria-hidden="true"></div>
+
+        <!-- Traffic-Light Banner (Green OK auto-dismiss / Amber CHECK / Red DUPLICATE or ESTIMATE) -->
+        <div id="traffic-banner" class="traffic-banner" role="status" aria-live="assertive" hidden>
+          <div class="tb-main">
+            <span id="tb-pill" class="tb-pill">OK</span>
+            <div class="tb-text">
+              <div id="tb-title" class="tb-title">Bill Saved</div>
+              <div id="tb-sub" class="tb-sub"></div>
+            </div>
+          </div>
+          <button type="button" id="tb-action" class="tb-action" hidden>Edit</button>
+          <button type="button" id="tb-close" class="tb-close" aria-label="Dismiss banner">&times;</button>
+        </div>
+
+        <!-- Thumb-friendly primary capture button + local file upload fallback -->
+        <div class="capture-dock">
+          <button
+            type="button"
+            id="btn-capture"
+            class="capture-btn"
+            aria-label="Tap to scan bill"
+          >
+            <span class="capture-dot" aria-hidden="true"></span>
+            <span id="capture-label" class="capture-label">TAP TO SCAN</span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-upload-bill"
+            class="upload-btn"
+            aria-label="Upload bill photo"
+            title="Upload local bill image"
+          >
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="3" width="18" height="18" rx="3" ry="3" />
+              <circle cx="8.5" cy="8.5" r="1.5" />
+              <polyline points="21 15 16 10 5 21" />
+            </svg>
+          </button>
+          <input id="file-upload-input" type="file" accept="image/*" hidden />
+        </div>
+      </main>
+
+      <!-- 3. BOTTOM BAR: Live counters + Drawer toggle + 1-tap Export Excel (.xlsx) -->
+      <footer class="bottom-bar" aria-label="Session Counters and Export">
+        <button
+          type="button"
+          id="btn-drawer-toggle"
+          class="counters-btn"
+          aria-expanded="false"
+          aria-controls="recent-drawer"
+          title="Open recent scanned bills"
+        >
+          <div class="counter-cell">
+            <span id="count-scanned" class="counter-num">0</span>
+            <span class="counter-lbl">Scanned</span>
+          </div>
+          <span class="counter-sep" aria-hidden="true"></span>
+          <div class="counter-cell">
+            <span id="count-queued" class="counter-num is-queue">0</span>
+            <span class="counter-lbl">Queued</span>
+          </div>
+          <span class="counter-sep" aria-hidden="true"></span>
+          <div class="counter-cell">
+            <span id="count-warnings" class="counter-num is-warn">0</span>
+            <span class="counter-lbl">Warnings</span>
+          </div>
+          <svg class="drawer-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="18 15 12 9 6 15" />
+          </svg>
+        </button>
+
+        <button type="button" id="btn-export" class="export-btn">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+          <span>Export Excel (.xlsx)</span>
+        </button>
+      </footer>
+
+      <!-- 4. COMPACT INLINE AUDIT EDIT CARD (Amber / Red overlay over bottom half) -->
+      <section
+        id="edit-card"
+        class="edit-card"
+        role="dialog"
+        aria-modal="false"
+        aria-labelledby="edit-card-title"
+        hidden
+      >
+        <div class="edit-header">
+          <div class="edit-title-wrap">
+            <span id="edit-status-pill" class="status-pill is-amber">CHECK</span>
+            <h2 id="edit-card-title" class="edit-title">Bill #<span id="edit-sn">0001</span></h2>
+          </div>
+          <button type="button" id="btn-edit-close" class="icon-btn-sm" aria-label="Keep flagged and close">
+            &times;
+          </button>
+        </div>
+
+        <p id="edit-remarks" class="edit-remarks"></p>
+
+        <form id="edit-form" class="edit-form" autocomplete="off">
+          <div class="edit-grid">
+            <label class="field">
+              <span>Bill Type</span>
+              <select id="edit-bill-type" name="bill_type">
+                <option value="VAT">VAT</option>
+                <option value="PAN">PAN</option>
+                <option value="ABBR_VAT">ABBR_VAT</option>
+                <option value="CREDIT_NOTE">CREDIT_NOTE</option>
+                <option value="ESTIMATE">ESTIMATE</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Date (BS)</span>
+              <input id="edit-date-bs" name="date_bs" type="text" placeholder="2083-09-10" />
+            </label>
+
+            <label class="field">
+              <span>Invoice No</span>
+              <input id="edit-invoice-no" name="invoice_no" type="text" placeholder="1042" />
+            </label>
+
+            <label class="field">
+              <span>Party PAN (9 digits)</span>
+              <input id="edit-party-pan" name="party_pan" type="text" inputmode="numeric" maxlength="15" placeholder="300123456" />
+            </label>
+
+            <label class="field field-full">
+              <span>Party Name</span>
+              <input id="edit-party-name" name="party_name" type="text" placeholder="Vendor / Customer name" />
+            </label>
+
+            <label class="field">
+              <span>Exempt Amt</span>
+              <input id="edit-exempt" name="exempt_amount" type="text" inputmode="decimal" placeholder="0.00" />
+            </label>
+
+            <label class="field">
+              <span>Taxable Amt</span>
+              <input id="edit-taxable" name="taxable_amount" type="text" inputmode="decimal" placeholder="0.00" />
+            </label>
+
+            <label class="field">
+              <span>VAT 13%</span>
+              <input id="edit-vat" name="vat_amount" type="text" inputmode="decimal" placeholder="0.00" />
+            </label>
+
+            <label class="field">
+              <span>Grand Total</span>
+              <input id="edit-grand" name="grand_total" type="text" inputmode="decimal" placeholder="0.00" />
+            </label>
+          </div>
+
+          <div id="edit-live-math" class="edit-live-math" aria-live="polite"></div>
+
+          <div class="edit-actions">
+            <button type="button" id="btn-edit-delete" class="btn btn-danger-ghost">Delete</button>
+            <button type="button" id="btn-edit-keep" class="btn btn-secondary">Keep</button>
+            <button type="submit" id="btn-edit-save" class="btn btn-primary">Save</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- 5. EXPANDABLE RECENT-BILLS DRAWER -->
+      <div id="drawer-backdrop" class="backdrop" hidden></div>
+      <aside id="recent-drawer" class="recent-drawer" aria-label="Recent Scanned Bills" hidden>
+        <div class="drawer-handle" aria-hidden="true"></div>
+        <div class="drawer-header">
+          <h2 class="drawer-title">Recent Bills</h2>
+          <div class="drawer-header-actions">
+            <button type="button" id="btn-retry-queue" class="btn-chip" hidden>Retry Queue</button>
+            <button type="button" id="btn-drawer-close" class="icon-btn-sm" aria-label="Close drawer">&times;</button>
+          </div>
+        </div>
+
+        <div class="filter-pills" role="tablist" aria-label="Filter recent bills">
+          <button type="button" class="pill is-active" data-filter="ALL">All</button>
+          <button type="button" class="pill" data-filter="WARNINGS">Warnings</button>
+          <button type="button" class="pill" data-filter="PURCHASE">Purchase</button>
+          <button type="button" class="pill" data-filter="SALES">Sales</button>
+        </div>
+
+        <div id="queue-section" class="queue-section" hidden>
+          <div class="section-label">Offline Upload Queue (<span id="queue-section-count">0</span>)</div>
+          <ul id="queue-list" class="queue-list"></ul>
+        </div>
+
+        <div id="bills-list-wrap" class="bills-list-wrap">
+          <ul id="bills-list" class="bills-list"></ul>
+          <p id="bills-empty" class="empty-state">No bills scanned yet. Tap the viewfinder to start.</p>
+        </div>
+      </aside>
+
+      <!-- 6. SETTINGS MODAL -->
+      <div id="settings-backdrop" class="backdrop" hidden></div>
+      <section
+        id="settings-modal"
+        class="settings-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+        hidden
+      >
+        <div class="modal-header">
+          <h2 id="settings-title" class="modal-title">Settings</h2>
+          <button type="button" id="btn-settings-close" class="icon-btn-sm" aria-label="Close settings">&times;</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="vault-header">
+            <span class="vault-title">Free Vision Provider Vault</span>
+            <span class="vault-sub">Auto-failover order: 1 → 5 (60s cooldown on 429/402/5xx)</span>
+          </div>
+
+          <datalist id="mistral-model-list">
+            <option value="pixtral-12b-2409"></option>
+            <option value="mistral-small-latest"></option>
+          </datalist>
+
+          <div id="provider-vault-list" class="provider-vault" aria-label="OCR Providers"></div>
+
+          <div class="session-info">
+            <div>
+              <span class="info-label">Session Scan SN</span>
+              <strong id="settings-sn-display">#0000</strong>
+            </div>
+            <div>
+              <span class="info-label">Connection</span>
+              <strong id="settings-conn-display">Online</strong>
+            </div>
+          </div>
+
+          <div class="modal-actions modal-actions-row">
+            <button type="button" id="btn-save-settings" class="btn btn-primary">
+              Save Settings
+            </button>
+            <button type="button" id="btn-test-keys" class="btn btn-secondary">
+              Test Keys
+            </button>
+          </div>
+          <p id="test-keys-summary" class="test-keys-summary" hidden aria-live="polite"></p>
+
+          <div class="test-zone">
+            <button type="button" id="btn-run-test-suite" class="btn btn-test btn-block">
+              🧪 Run Test Suite (6 Sample Nepal Bills)
+            </button>
+            <p class="test-hint">Simulates 6 Nepali bills offline (no camera or API key needed) and opens the inline edit card on the math mismatch.</p>
+          </div>
+
+          <div class="danger-zone">
+            <button type="button" id="btn-clear-session" class="btn btn-danger btn-block">
+              Clear Session Data
+            </button>
+            <p class="danger-hint">Deletes all scanned bills &amp; resets Scan SN to 0001. Keeps your API key.</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tiny non-blocking toast -->
+      <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+    </div>
+  </body>
+</html>
