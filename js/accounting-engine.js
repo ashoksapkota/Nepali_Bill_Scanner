@@ -155,6 +155,12 @@ export function validateAndBuildBill(rawData, context = {}) {
 
   const warnings = [];
   const notes = [];
+  if (Array.isArray(context.extraWarnings)) {
+    for (const w of context.extraWarnings) {
+      const clean = String(w || '').trim();
+      if (clean) warnings.push(clean);
+    }
+  }
   let isEstimate = false;
 
   if (billType === 'ESTIMATE') {

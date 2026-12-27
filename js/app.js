@@ -3,12 +3,15 @@ import {
   APP_BUILD_TIME,
   APP_VERSION,
   MODES,
+  OCR_ENGINES,
   getActiveMode,
+  getOcrEngine,
   getProviderConfigs,
   hasAnyConfiguredProvider,
   isProviderConfigured,
   saveProviderConfigs,
   setActiveMode,
+  setOcrEngine,
 } from './config.js';
 import * as db from './db.js';
 import * as engine from './accounting-engine.js';
@@ -16,6 +19,8 @@ import * as imagePipeline from './image-pipeline.js';
 import * as exporter from './excel-exporter.js';
 import * as geminiClient from './gemini-client.js';
 import * as ocrRouter from './ocrRouter.js';
+import * as offlineOcr from './offlineOcr.js';
+import { parsePrintedBill } from './parsePrintedBill.js';
 import * as testSimulator from './test-simulator.js';
 import { CameraController } from './camera.js';
 import { QueueDrainer, processCapturedFrame } from './queue-manager.js';
@@ -28,6 +33,7 @@ import {
 
 const state = {
   mode: getActiveMode(),
+  ocrEngine: getOcrEngine(),
   bills: [],
   queue: [],
   lastScanSN: '0000',
@@ -39,6 +45,8 @@ const state = {
   clearConfirmTimer: null,
   clearArmed: false,
   lastBannerBillId: null,
+  lastQueuedId: null,
+  pendingRetry: null,
   fetchedModelsByProvider: new Map(),
 };
 
@@ -48,6 +56,8 @@ function cacheElements() {
   const ids = [
     'btn-mode-purchase',
     'btn-mode-sales',
+    'btn-engine-offline',
+    'btn-engine-cloud',
     'btn-settings',
     'conn-dot',
     'viewfinder',
@@ -64,6 +74,7 @@ function cacheElements() {
     'tb-pill',
     'tb-title',
     'tb-sub',
+    'tb-offline-btn',
     'tb-action',
     'tb-close',
     'btn-capture',
@@ -90,6 +101,7 @@ function cacheElements() {
     'edit-vat',
     'edit-grand',
     'edit-live-math',
+    'btn-edit-retry-cloud',
     'btn-edit-close',
     'btn-edit-delete',
     'btn-edit-keep',
@@ -154,6 +166,24 @@ function renderModeToggle() {
   el['btn-mode-sales'].setAttribute('aria-pressed', String(!isPurchase));
 }
 
+function renderEngineToggle() {
+  const isOffline = state.ocrEngine === OCR_ENGINES.OFFLINE;
+  el['btn-engine-offline'].classList.toggle('is-active', isOffline);
+  el['btn-engine-offline'].setAttribute('aria-pressed', String(isOffline));
+  el['btn-engine-cloud'].classList.toggle('is-active', !isOffline);
+  el['btn-engine-cloud'].setAttribute('aria-pressed', String(!isOffline));
+}
+
+function clearPendingRetry() {
+  if (state.pendingRetry) {
+    state.pendingRetry.base64 = null;
+    state.pendingRetry = null;
+  }
+  if (el['btn-edit-retry-cloud']) {
+    el['btn-edit-retry-cloud'].hidden = true;
+  }
+}
+
 function flashShutter() {
   el['shutter-flash'].classList.add('is-flashing');
   requestAnimationFrame(() => {
@@ -163,7 +193,17 @@ function flashShutter() {
   });
 }
 
-function showTrafficBanner({ variant, pill, title, subtitle, actionLabel, billId, autoHideMs }) {
+function showTrafficBanner({
+  variant,
+  pill,
+  title,
+  subtitle,
+  actionLabel,
+  billId,
+  queuedId = null,
+  showOfflineFallback = false,
+  autoHideMs,
+}) {
   clearTimeout(state.bannerTimer);
   const banner = el['traffic-banner'];
   banner.className = `traffic-banner is-${variant}`;
@@ -173,6 +213,12 @@ function showTrafficBanner({ variant, pill, title, subtitle, actionLabel, billId
   el['tb-sub'].hidden = !subtitle;
 
   state.lastBannerBillId = billId != null ? billId : null;
+  state.lastQueuedId = queuedId != null ? queuedId : null;
+
+  if (el['tb-offline-btn']) {
+    el['tb-offline-btn'].hidden = !showOfflineFallback;
+  }
+
   if (actionLabel && billId != null) {
     el['tb-action'].textContent = actionLabel;
     el['tb-action'].hidden = false;
@@ -206,7 +252,7 @@ function updateProviderBadge(providerLabel) {
   badge.hidden = false;
 }
 
-function presentBillFeedback(bill, { fromQueue = false, providerLabel = '', failedOver = false } = {}) {
+async function presentBillFeedback(bill, { fromQueue = false, providerLabel = '', failedOver = false } = {}) {
   if (providerLabel) {
     updateProviderBadge(providerLabel);
   }
@@ -244,7 +290,7 @@ function presentBillFeedback(bill, { fromQueue = false, providerLabel = '', fail
     });
     // Pop up inline-editable card immediately for live captures when drawer/settings are closed
     if (!fromQueue && el['settings-modal'].hidden && el['recent-drawer'].hidden) {
-      openEditCard(bill.id);
+      await openEditCard(bill.id);
     }
     return;
   }
@@ -261,7 +307,7 @@ function presentBillFeedback(bill, { fromQueue = false, providerLabel = '', fail
     autoHideMs: 0,
   });
   if (!fromQueue && el['settings-modal'].hidden && el['recent-drawer'].hidden) {
-    openEditCard(bill.id);
+    await openEditCard(bill.id);
   }
 }
 
@@ -435,12 +481,23 @@ async function openEditCard(billId) {
   el['edit-grand'].value = bill.grand_total ? String(bill.grand_total) : '0';
 
   updateLiveEditMath();
+  const canRetryCloud = Boolean(
+    state.pendingRetry &&
+      state.pendingRetry.billId === bill.id &&
+      state.pendingRetry.base64
+  );
+  if (el['btn-edit-retry-cloud']) {
+    el['btn-edit-retry-cloud'].hidden = !canRetryCloud;
+    el['btn-edit-retry-cloud'].disabled = false;
+    el['btn-edit-retry-cloud'].textContent = '🧠 Retry with Cloud AI';
+  }
   el['edit-card'].hidden = false;
 }
 
 function closeEditCard() {
   state.editingBillId = null;
   el['edit-card'].hidden = true;
+  clearPendingRetry();
 }
 
 async function handleSaveEdit(event) {
@@ -690,6 +747,218 @@ function resetClearArm() {
 let camera = null;
 let queueDrainer = null;
 
+/**
+ * Runs 100% on-device Tesseract.js OCR + vendor-agnostic Nepal parser on a
+ * compressed RAM frame. Keeps a transient single-slot retry reference ONLY while
+ * the Amber edit card is open for a CHECK bill (nulled immediately on dismiss/retry).
+ */
+async function processOfflineFrame({ frameContainer, mode }) {
+  clearPendingRetry();
+  const { scan_sn, scan_sn_num } = await db.allocateNextScanSN();
+  el['sn-chip-val'].textContent = scan_sn;
+  state.lastScanSN = scan_sn;
+
+  let ocrResult;
+  try {
+    ocrResult = await offlineOcr.recognizeBase64Jpeg(frameContainer.base64, {
+      onProgress: (m) => {
+        if (m && m.status === 'recognizing text' && typeof m.progress === 'number') {
+          el['capture-label'].textContent = `OCR ${Math.round(m.progress * 100)}%`;
+        }
+      },
+    });
+  } catch (err) {
+    frameContainer.base64 = null;
+    throw err;
+  }
+
+  const parsed = parsePrintedBill(ocrResult.text, {
+    mode,
+    confidence: ocrResult.confidence,
+  });
+  const extraWarnings = (parsed._meta && parsed._meta.conflictWarnings) || [];
+
+  const draft = engine.validateAndBuildBill(parsed, {
+    scan_sn,
+    scan_sn_num,
+    mode,
+    extraWarnings,
+  });
+  const dupKey = engine.makeInvoicePanKey(draft.invoice_no, draft.party_pan);
+  const existingDuplicate = dupKey ? await db.findDuplicateByInvoicePan(dupKey) : null;
+  const finalBill = existingDuplicate
+    ? engine.validateAndBuildBill(parsed, {
+        scan_sn,
+        scan_sn_num,
+        mode,
+        existingDuplicate,
+        extraWarnings,
+      })
+    : draft;
+
+  const committed = await db.addBill(finalBill);
+
+  // Keep single transient RAM image ONLY for 1-tap Cloud AI retry when CHECK opens
+  if (committed.status === 'CHECK' && frameContainer.base64) {
+    state.pendingRetry = {
+      billId: committed.id,
+      scan_sn: committed.scan_sn,
+      scan_sn_num: committed.scan_sn_num,
+      mode: committed.mode,
+      base64: frameContainer.base64,
+      sizeKb: frameContainer.sizeKb || 0,
+    };
+  }
+  frameContainer.base64 = null;
+
+  await refreshUI();
+  await presentBillFeedback(committed, { fromQueue: false, providerLabel: 'Offline OCR' });
+  return { bill: committed, ocrResult, parsed };
+}
+
+/**
+ * Smart Hybrid Fallback #1: 1-tap "Retry with Cloud AI" from the Amber edit card.
+ */
+async function handleRetryEditWithCloud() {
+  const pending = state.pendingRetry;
+  if (!pending || !pending.base64) {
+    showToast('No image buffer available for Cloud AI retry.');
+    return;
+  }
+  if (!navigator.onLine) {
+    showToast('Device is offline — fix manually or connect to retry with Cloud AI.');
+    return;
+  }
+  if (!hasAnyConfiguredProvider()) {
+    showToast('Add a Cloud AI API key in Settings first.');
+    return;
+  }
+
+  const btn = el['btn-edit-retry-cloud'];
+  btn.disabled = true;
+  btn.textContent = '🧠 Retrying with Cloud AI…';
+
+  let base64Copy = pending.base64;
+  clearPendingRetry();
+
+  try {
+    const routerResult = await ocrRouter.extractBillWithRouter({
+      base64Image: base64Copy,
+      mode: pending.mode,
+    });
+    base64Copy = null;
+
+    const existing = await db.getBillById(pending.billId);
+    if (!existing) {
+      closeEditCard();
+      return;
+    }
+
+    const draft = engine.validateAndBuildBill(routerResult.data, {
+      id: existing.id,
+      scan_sn: existing.scan_sn,
+      scan_sn_num: existing.scan_sn_num,
+      mode: existing.mode,
+      created_at: existing.created_at,
+    });
+    const dupKey = engine.makeInvoicePanKey(draft.invoice_no, draft.party_pan);
+    const dup = dupKey ? await db.findDuplicateByInvoicePan(dupKey, existing.id) : null;
+    const updated = dup
+      ? engine.validateAndBuildBill(routerResult.data, {
+          id: existing.id,
+          scan_sn: existing.scan_sn,
+          scan_sn_num: existing.scan_sn_num,
+          mode: existing.mode,
+          created_at: existing.created_at,
+          existingDuplicate: dup,
+        })
+      : draft;
+
+    await db.updateBill(updated);
+    closeEditCard();
+    await refreshUI();
+    presentBillFeedback(updated, {
+      fromQueue: false,
+      providerLabel: routerResult.providerLabel,
+      failedOver: routerResult.failedOver,
+    });
+  } catch (err) {
+    showToast(err && err.message ? err.message : 'Cloud AI retry failed.', 3400);
+  } finally {
+    base64Copy = null;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🧠 Retry with Cloud AI';
+    }
+  }
+}
+
+/**
+ * Smart Hybrid Fallback #2: 1-tap "Run Offline OCR" when Cloud AI hits 429/cooldown.
+ * Reads the queued image from IndexedDB, runs local Tesseract.js, and atomically
+ * commits the bill + deletes the queue image (Zero-Retention Rule preserved).
+ */
+async function runOfflineFallbackForQueued(queueId = null) {
+  const queue = await db.getOfflineQueue();
+  const targetId = queueId != null ? queueId : state.lastQueuedId;
+  const item = (targetId != null ? queue.find((q) => q.id === targetId) : null) || queue[0];
+  if (!item || !item.image_base64) {
+    showToast('No queued bill image available for offline OCR.');
+    return null;
+  }
+
+  const btn = el['tb-offline-btn'];
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⚡ Running…';
+  }
+
+  let base64Copy = item.image_base64;
+  item.image_base64 = null;
+
+  try {
+    const ocrResult = await offlineOcr.recognizeBase64Jpeg(base64Copy);
+    const parsed = parsePrintedBill(ocrResult.text, {
+      mode: item.mode,
+      confidence: ocrResult.confidence,
+    });
+    const extraWarnings = (parsed._meta && parsed._meta.conflictWarnings) || [];
+
+    const draft = engine.validateAndBuildBill(parsed, {
+      scan_sn: item.scan_sn,
+      scan_sn_num: item.scan_sn_num,
+      mode: item.mode,
+      extraWarnings,
+    });
+    const dupKey = engine.makeInvoicePanKey(draft.invoice_no, draft.party_pan);
+    const existingDuplicate = dupKey ? await db.findDuplicateByInvoicePan(dupKey) : null;
+    const finalBill = existingDuplicate
+      ? engine.validateAndBuildBill(parsed, {
+          scan_sn: item.scan_sn,
+          scan_sn_num: item.scan_sn_num,
+          mode: item.mode,
+          existingDuplicate,
+          extraWarnings,
+        })
+      : draft;
+
+    const committed = await db.commitBillAndDeleteQueueItem(finalBill, item.id);
+    state.lastQueuedId = null;
+    await refreshUI();
+    presentBillFeedback(committed, { fromQueue: true, providerLabel: 'Offline OCR' });
+    return committed;
+  } catch (err) {
+    showToast(err && err.message ? err.message : 'Offline OCR failed.', 3200);
+    return null;
+  } finally {
+    base64Copy = null;
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '⚡ Run Offline OCR';
+    }
+  }
+}
+
 async function handleScanCapture() {
   unlockFeedback();
   if (state.isCapturing) return;
@@ -702,38 +971,46 @@ async function handleScanCapture() {
     return;
   }
 
+  clearPendingRetry();
   state.isCapturing = true;
   el['btn-capture'].classList.add('is-busy');
-  el['capture-label'].textContent = 'SCANNING…';
+  el['capture-label'].textContent =
+    state.ocrEngine === OCR_ENGINES.OFFLINE ? 'OFFLINE OCR…' : 'SCANNING…';
   triggerCaptureFeedback();
   flashShutter();
 
   let frameContainer = null;
   try {
     frameContainer = imagePipeline.captureCompressedFrame(el['camera-video']);
-    await processCapturedFrame({
-      frameContainer,
-      mode: state.mode,
-      queueDrainer,
-      onAllocated: ({ scan_sn }) => {
-        el['sn-chip-val'].textContent = scan_sn;
-        state.lastScanSN = scan_sn;
-      },
-      onBillCommitted: async (bill, meta) => {
-        await refreshUI();
-        presentBillFeedback(bill, meta || { fromQueue: false });
-      },
-      onQueued: async ({ scan_sn, reason }) => {
-        await refreshUI();
-        showTrafficBanner({
-          variant: 'blue',
-          pill: 'QUEUED',
-          title: `#${scan_sn} saved to offline queue`,
-          subtitle: reason,
-          autoHideMs: 3200,
-        });
-      },
-    });
+    if (state.ocrEngine === OCR_ENGINES.OFFLINE) {
+      await processOfflineFrame({ frameContainer, mode: state.mode });
+    } else {
+      await processCapturedFrame({
+        frameContainer,
+        mode: state.mode,
+        queueDrainer,
+        onAllocated: ({ scan_sn }) => {
+          el['sn-chip-val'].textContent = scan_sn;
+          state.lastScanSN = scan_sn;
+        },
+        onBillCommitted: async (bill, meta) => {
+          await refreshUI();
+          presentBillFeedback(bill, meta || { fromQueue: false });
+        },
+        onQueued: async ({ scan_sn, reason, queuedId }) => {
+          await refreshUI();
+          showTrafficBanner({
+            variant: 'amber',
+            pill: 'QUEUED',
+            title: `#${scan_sn} queued — Cloud unavailable`,
+            subtitle: reason,
+            queuedId,
+            showOfflineFallback: true,
+            autoHideMs: 0,
+          });
+        },
+      });
+    }
   } catch (err) {
     showToast(err && err.message ? err.message : 'Scan failed. Please try again.', 3000);
   } finally {
@@ -759,37 +1036,45 @@ async function handleFileUpload(event) {
     return;
   }
 
+  clearPendingRetry();
   state.isCapturing = true;
   el['btn-capture'].classList.add('is-busy');
-  el['capture-label'].textContent = 'PROCESSING…';
+  el['capture-label'].textContent =
+    state.ocrEngine === OCR_ENGINES.OFFLINE ? 'OFFLINE OCR…' : 'PROCESSING…';
   triggerCaptureFeedback();
 
   let frameContainer = null;
   try {
     frameContainer = await imagePipeline.compressImageFile(file);
-    await processCapturedFrame({
-      frameContainer,
-      mode: state.mode,
-      queueDrainer,
-      onAllocated: ({ scan_sn }) => {
-        el['sn-chip-val'].textContent = scan_sn;
-        state.lastScanSN = scan_sn;
-      },
-      onBillCommitted: async (bill, meta) => {
-        await refreshUI();
-        presentBillFeedback(bill, meta || { fromQueue: false });
-      },
-      onQueued: async ({ scan_sn, reason }) => {
-        await refreshUI();
-        showTrafficBanner({
-          variant: 'blue',
-          pill: 'QUEUED',
-          title: `#${scan_sn} photo queued (${frameContainer ? frameContainer.sizeKb : 0} KB)`,
-          subtitle: reason,
-          autoHideMs: 3200,
-        });
-      },
-    });
+    if (state.ocrEngine === OCR_ENGINES.OFFLINE) {
+      await processOfflineFrame({ frameContainer, mode: state.mode });
+    } else {
+      await processCapturedFrame({
+        frameContainer,
+        mode: state.mode,
+        queueDrainer,
+        onAllocated: ({ scan_sn }) => {
+          el['sn-chip-val'].textContent = scan_sn;
+          state.lastScanSN = scan_sn;
+        },
+        onBillCommitted: async (bill, meta) => {
+          await refreshUI();
+          presentBillFeedback(bill, meta || { fromQueue: false });
+        },
+        onQueued: async ({ scan_sn, reason, queuedId }) => {
+          await refreshUI();
+          showTrafficBanner({
+            variant: 'amber',
+            pill: 'QUEUED',
+            title: `#${scan_sn} photo queued (${frameContainer ? frameContainer.sizeKb : 0} KB)`,
+            subtitle: reason,
+            queuedId,
+            showOfflineFallback: true,
+            autoHideMs: 0,
+          });
+        },
+      });
+    }
   } catch (err) {
     showToast(err && err.message ? err.message : 'Unable to process image file.', 3200);
   } finally {
@@ -862,6 +1147,21 @@ function bindEvents() {
     unlockFeedback();
     state.mode = setActiveMode(MODES.SALES);
     renderModeToggle();
+  });
+
+  // OCR Engine switch
+  el['btn-engine-offline'].addEventListener('click', () => {
+    unlockFeedback();
+    state.ocrEngine = setOcrEngine(OCR_ENGINES.OFFLINE);
+    renderEngineToggle();
+    offlineOcr.warmupOfflineOcr();
+    showToast('Engine: ⚡ Offline OCR (100% local, zero API calls)');
+  });
+  el['btn-engine-cloud'].addEventListener('click', () => {
+    unlockFeedback();
+    state.ocrEngine = setOcrEngine(OCR_ENGINES.CLOUD);
+    renderEngineToggle();
+    showToast('Engine: 🧠 Cloud AI Router (Nepali & handwriting)');
   });
 
   // Settings modal & Multi-Provider Key Vault interactions
@@ -1090,6 +1390,12 @@ function bindEvents() {
       openEditCard(state.lastBannerBillId);
     }
   });
+  if (el['tb-offline-btn']) {
+    el['tb-offline-btn'].addEventListener('click', () => {
+      unlockFeedback();
+      runOfflineFallbackForQueued();
+    });
+  }
 
   // Bottom bar
   el['btn-drawer-toggle'].addEventListener('click', () => {
@@ -1144,6 +1450,12 @@ function bindEvents() {
   el['edit-form'].addEventListener('submit', handleSaveEdit);
   el['edit-form'].addEventListener('input', updateLiveEditMath);
   el['edit-form'].addEventListener('change', updateLiveEditMath);
+  if (el['btn-edit-retry-cloud']) {
+    el['btn-edit-retry-cloud'].addEventListener('click', () => {
+      unlockFeedback();
+      handleRetryEditWithCloud();
+    });
+  }
   el['btn-edit-close'].addEventListener('click', closeEditCard);
   el['btn-edit-keep'].addEventListener('click', closeEditCard);
   el['btn-edit-delete'].addEventListener('click', async () => {
@@ -1185,6 +1497,7 @@ async function registerServiceWorker() {
 async function bootstrap() {
   cacheElements();
   renderModeToggle();
+  renderEngineToggle();
   updateConnectivityUI();
   bindEvents();
 
@@ -1240,8 +1553,12 @@ async function bootstrap() {
     exporter,
     geminiClient,
     ocrRouter,
+    offlineOcr,
+    parsePrintedBill,
     testSimulator,
     queueManager: { queueDrainer, processCapturedFrame },
+    processOfflineFrame,
+    runOfflineFallbackForQueued,
     refreshUI,
     openEditCard,
     openDrawer,
@@ -1251,9 +1568,11 @@ async function bootstrap() {
     closeEditCard,
     getState: () => ({
       mode: state.mode,
+      ocrEngine: state.ocrEngine,
       scannedCount: state.bills.length,
       queuedCount: state.queue.length,
       lastScanSN: state.lastScanSN,
+      hasPendingRetry: Boolean(state.pendingRetry && state.pendingRetry.base64),
     }),
   };
 }

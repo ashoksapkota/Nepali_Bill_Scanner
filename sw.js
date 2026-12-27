@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nbs-static-v4';
+const CACHE_NAME = 'nbs-static-v5';
 
 const PRECACHE_ASSETS = [
   './',
@@ -6,6 +6,11 @@ const PRECACHE_ASSETS = [
   './manifest.json',
   './css/styles.css',
   './vendor/xlsx.full.min.js',
+  './vendor/tesseract/tesseract.min.js',
+  './vendor/tesseract/worker.min.js',
+  './vendor/tesseract/core/tesseract-core-simd-lstm.wasm.js',
+  './vendor/tesseract/core/tesseract-core-lstm.wasm.js',
+  './vendor/tesseract/tessdata/eng.traineddata.gz',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-512-maskable.png',
@@ -15,6 +20,8 @@ const PRECACHE_ASSETS = [
   './js/accounting-engine.js',
   './js/gemini-client.js',
   './js/ocrRouter.js',
+  './js/offlineOcr.js',
+  './js/parsePrintedBill.js',
   './js/queue-manager.js',
   './js/excel-exporter.js',
   './js/camera.js',
@@ -65,6 +72,8 @@ self.addEventListener('activate', (event) => {
 function isAppShellOrCodeRequest(request, url) {
   if (request.mode === 'navigate') return true;
   const p = url.pathname;
+  // Keep heavy static vendor bundles (SheetJS, Tesseract.js worker/WASM/tessdata) cache-first
+  if (p.includes('/vendor/')) return false;
   return p.endsWith('/') || /\.(?:html|js|css)$/i.test(p);
 }
 
@@ -130,12 +139,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for HTML/JS/CSS so mobile devices pick up new GitHub Pages deploys automatically
+  // Network-first for app HTML/JS/CSS so mobile devices pick up new GitHub Pages deploys automatically
   if (isAppShellOrCodeRequest(request, url)) {
     event.respondWith(networkFirst(request));
     return;
   }
 
-  // Cache-first for heavy static assets (SheetJS, icons, manifest)
+  // Cache-first for static vendor assets (SheetJS, Tesseract WASM/worker/tessdata, icons, manifest)
   event.respondWith(cacheFirst(request));
 });

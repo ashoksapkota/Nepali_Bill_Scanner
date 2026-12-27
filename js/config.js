@@ -1,11 +1,17 @@
-export const APP_VERSION = 'v1.4.0';
-export const APP_BUILD_TIME = '2026-12-26 09:45 NPT';
+export const APP_VERSION = 'v1.5.0';
+export const APP_BUILD_TIME = '2026-12-27 11:55 NPT';
 
 export const STORAGE_KEYS = Object.freeze({
   API_KEY: 'nbs_gemini_api_key',
   MODEL: 'nbs_gemini_model',
   ACTIVE_MODE: 'nbs_active_mode',
   PROVIDER_VAULT: 'nbs_ocr_providers_v1',
+  OCR_ENGINE: 'nbs_ocr_engine',
+});
+
+export const OCR_ENGINES = Object.freeze({
+  OFFLINE: 'offline',
+  CLOUD: 'cloud',
 });
 
 export const MODELS = Object.freeze([
@@ -194,6 +200,17 @@ export function getActiveMode() {
 export function setActiveMode(mode) {
   const valid = mode === MODES.SALES ? MODES.SALES : MODES.PURCHASE;
   safeSet(STORAGE_KEYS.ACTIVE_MODE, valid);
+  return valid;
+}
+
+export function getOcrEngine() {
+  const stored = safeGet(STORAGE_KEYS.OCR_ENGINE);
+  return stored === OCR_ENGINES.CLOUD ? OCR_ENGINES.CLOUD : OCR_ENGINES.OFFLINE;
+}
+
+export function setOcrEngine(engine) {
+  const valid = engine === OCR_ENGINES.CLOUD ? OCR_ENGINES.CLOUD : OCR_ENGINES.OFFLINE;
+  safeSet(STORAGE_KEYS.OCR_ENGINE, valid);
   return valid;
 }
 
